@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BikeShift | Station flow lab</title>
+<style>
+:root{color-scheme:light;--ink:#162622;--muted:#49635a;--green:#165a48;--paper:#f2f7ee;--card:#ffffff;--border:#d2ded4;--orange:#b54319}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,sans-serif}main{max-width:1080px;padding:clamp(20px,5vw,52px);margin:auto}
+h1{font-size:clamp(2.2rem,9vw,5.6rem);letter-spacing:-.08em;line-height:1;margin:10px 0}.eyebrow{text-transform:uppercase;letter-spacing:.15em;color:var(--green);font-size:.72rem;font-weight:800}h2{margin:.3em 0}p{margin:.5em 0}.intro{max-width:64ch;color:var(--muted);font-size:1.12rem}.card{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:clamp(14px,3vw,24px);margin-top:18px}
+.controls{display:flex;flex-wrap:wrap;gap:12px}.controls label{display:grid;gap:4px;color:var(--muted);font-size:.86rem;font-weight:700}select{padding:.55em;border:1px solid var(--border);border-radius:8px;background:white;color:var(--ink);font:inherit;max-width:100%}select:focus-visible,a:focus-visible{outline:2px solid var(--orange);outline-offset:2px}.chart{width:100%;height:auto;display:block;overflow:visible;font-size:12px}.chart text{fill:var(--muted)}.legend{display:flex;flex-wrap:wrap;gap:10px 20px;color:var(--muted);font-size:.85rem}.actual:before,.forecast:before{content:"";display:inline-block;vertical-align:middle;width:22px;margin-right:7px;border-top:3px solid var(--green)}.forecast:before{border-color:var(--orange);border-top-style:dashed}.scroll{overflow-x:auto}.grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr))}table{width:100%;border-collapse:collapse;text-align:left;font-variant-numeric:tabular-nums}th,td{border-bottom:1px solid var(--border);padding:.45em .6em}th{font-size:.8rem;color:var(--muted)}a{color:var(--green)}small{color:var(--muted)}code{overflow-wrap:anywhere}.note{color:var(--muted);font-size:.9rem}.accent{font-weight:700;color:var(--green)}
+</style></head><body><main>
+<div class="eyebrow">Portfolio lab · historical replay</div><h1>BikeShift</h1>
+<p class="intro">Where did rides add or remove bikes over the next hour? Replay a Jersey City / Hoboken bike-share snapshot and compare a simple forecast to what happened.</p>
+<section class="card"><div class="eyebrow">What changed across the split</div><h2 id="result"></h2><p class="note" id="resultDetail"></p></section><section class="card"><h2>Replay a test day</h2><div class="controls">
+<label>Station<select id="station"></select></label><label>Test date<select id="day"></select></label>
+<label>Forecast<select id="model"><option value="previous_week">Same hour, previous week</option><option value="previous_day">Same hour, previous day</option><option value="zero">Always zero</option></select></label>
+<label>Inspect hour<select id="hour"></select></label></div>
+<p id="summary" class="accent" aria-live="polite"></p>
+<svg id="chart" class="chart" viewBox="0 0 760 260" role="img" aria-labelledby="chart-title"><title id="chart-title">Observed and forecast net changes by hour</title></svg>
+<div class="legend"><span class="actual">Observed</span><span class="forecast">Forecast</span></div>
+<details><summary>Read chart values as a table</summary><div class="scroll"><table><thead><tr><th>Hour</th><th>Arrivals</th><th>Departures</th><th>Observed net</th><th>Forecast net</th></tr></thead><tbody id="values"></tbody></table></div></details></section>
+<div class="grid"><section class="card"><h2>Compare baselines</h2><p id="coverage" class="note"></p><div class="scroll"><table><thead><tr><th>Baseline</th><th>Dev MAE</th><th>Test MAE</th><th>Test MAE when net ≠ 0</th></tr></thead><tbody id="metrics"></tbody></table></div><p class="note">MAE is average absolute error in bikes per station-hour. Lower is better. The final column isolates hours when observed net change was nonzero.</p></section>
+<section class="card"><h2>Forecast review list</h2><p class="note" id="reviewsLabel"></p><div class="scroll"><table><thead><tr><th>Station</th><th>Forecast net</th><th>Observed net</th></tr></thead><tbody id="reviews"></tbody></table></div><p class="note">Ranked by forecast magnitude. These are not estimates of inventory, stockouts, or actual rebalancing needs.</p></section></div>
+<section class="card"><h2>Data and limits</h2><p>Station-hours use recorded arrivals minus departures, with missing station IDs skipped per endpoint. A zero refers to no net recorded change, not an operational status.</p><p>January 2–15 ranks the 12 most active stations. January 16–22 is development; January 23–31 is the final replay. Forecasts at each hour use only completed historical hours. The archive describes trip endpoints, not bike moves outside recorded rides. One winter month and 12 stations do not establish general performance.</p>
+<p id="rows" class="note"></p><p><a href="https://citibikenyc.com/system-data">Official trip-data source</a> · <a href="https://citibikenyc.com/data-sharing-policy">Data-sharing terms</a></p><small>Unofficial, non-commercial analysis. No raw trip records are included. Archive SHA-256: <code id="hash"></code></small></section></main>
+<script id="payload" type="application/json">%%BIKESHIFT_DATA%%</script>
+<script>
+"use strict";
+const D = JSON.parse(document.querySelector('#payload').textContent);
+const $ = id => document.getElementById(id);
+const models = {zero:['Always zero',0], previous_day:['Previous day',24], previous_week:['Previous week',168]};
+const days = [...new Set(D.stations[0].data.filter(r=>r[0]>=D.source.test_start).map(r=>r[0].slice(0,10)))];
+const number = n => new Intl.NumberFormat('en-US').format(n);
+const signed = n => n>0?'+'+n:String(n);
+const predict = (station,i,k) => models[k][1] ? station.data[i-models[k][1]][3] : 0;
+function opts(id, arr){for(const [value,label] of arr){const option = document.createElement('option');option.value=value;option.textContent=label;$(id).append(option);}}
+function row(values){const tr=document.createElement('tr');for(const val of values){const td=document.createElement('td');td.textContent=val;tr.append(td);}return tr;}
+function svg(tag, attrs, str){const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(str!==undefined)e.textContent=str;return e;}
+function render(){
+ const k=$('model').value, day=$('day').value, hour=Number($('hour').value);
+ const station=D.stations.find(s=>s.id===$('station').value);
+ const offset=station.data.findIndex(r=>r[0].startsWith(day));
+ const series=station.data.slice(offset,offset+24);
+ const obs=series.map(r=>r[3]), pred=obs.map((_,i)=>predict(station,offset+i,k));
+ const max=Math.max(1,...obs.map(Math.abs),...pred.map(Math.abs));
+ const x=i=>48+i*30, y=n=>119-(n/max)*87;
+ const c=$('chart'); c.replaceChildren(svg('title',{id:'chart-title'},station.name+' on '+day+': actual and forecast net trip flows'));
+ for(const tick of [-max,0,max]){
+  c.append(svg('line',{x1:44,x2:746,y1:y(tick),y2:y(tick),stroke:tick===0?'#698676':'#d2ded4'}),svg('text',{x:38,y:y(tick)+4,'text-anchor':'end'},signed(tick)));
+ }
+ c.append(svg('line',{x1:x(hour),x2:x(hour),y1:24,y2:216,stroke:'#996008','stroke-dasharray':'2 4'}));
+ for(const h of [0,4,8,12,16,20,23])c.append(svg('text',{x:x(h),y:240,'text-anchor':'middle'},String(h).padStart(2,'0')+':00'));
+ for(const [data,color,dash] of [[obs,'#165a48',''],[pred,'#b54319','6 4']]){
+  c.append(svg('polyline',{points:data.map((v,i)=>x(i)+','+y(v)).join(' '),fill:'none',stroke:color,'stroke-width':3,'stroke-dasharray':dash}));
+  c.append(svg('circle',{cx:x(hour),cy:y(data[hour]),r:5,fill:color,stroke:'white','stroke-width':1.5}));
+ }
+ const record=series[hour];
+ $('summary').textContent=record[0].slice(11,16)+' local: '+record[1]+' arrivals, '+record[2]+' departures. Observed '+signed(obs[hour])+', forecast '+signed(pred[hour])+'.';
+ $('values').replaceChildren(...series.map((r,i)=>row([r[0].slice(11,16),r[1],r[2],signed(r[3]),signed(pred[i])])));
+ const review=D.stations.map(s=>[s.name,predict(s,offset+hour,k),s.data[offset+hour][3]]);
+ review.sort((a,b)=>Math.abs(b[1])-Math.abs(a[1])||a[0].localeCompare(b[0]));
+ $('reviews').replaceChildren(...review.slice(0,5).map(r=>row([r[0],signed(r[1]),signed(r[2])])));
+ $('reviewsLabel').textContent=day+' · '+record[0].slice(11,16)+' local · '+models[k][0];
+}
+opts('station',D.stations.map(s=>[s.id,s.name])); opts('day',days.map(d=>[d,d]));
+opts('hour',Array.from({length:24},(_,h)=>[h,String(h).padStart(2,'0')+':00']));$('hour').value='8';
+for(const id of ['station','day','model','hour'])$(id).addEventListener('change',render);
+$('metrics').replaceChildren(...Object.keys(models).map(k=>row([models[k][0],D.dev.metrics[k].mae.toFixed(3),D.test.metrics[k].mae.toFixed(3),D.test.metrics[k].active_hour_mae.toFixed(3)])));
+$('coverage').textContent=number(D.test.station_hours)+' test station-hours across '+D.stations.length+' stations; '+number(D.test.nonzero_net_hours)+' had nonzero net change.';
+$('rows').textContent=number(D.ingestion.source_rows)+' source trips in the archive. '+number(D.ingestion.duplicate_rows||0)+' duplicate ride IDs, '+number(D.ingestion.invalid_rows||0)+' invalid rides excluded, '+number(D.ingestion.missing_station_endpoints||0)+' station endpoints had no ID.';
+
+const ranked = stage => Object.keys(models).sort((a,b)=>D[stage].metrics[a].mae-D[stage].metrics[b].mae);
+const a=ranked('dev')[0], b=ranked('test')[0];
+$('result').textContent=models[b][0]+' was strongest in the final replay';
+$('resultDetail').textContent=models[b][0]+' averaged '+D.test.metrics[b].mae.toFixed(3)+' bikes of error per station-hour. '+models[a][0]+' was strongest on development. The ranking changed, so one winter month is not enough to pick a model for production.';
+$('hash').textContent=D.source.sha256;render();
+
+</script></body></html>
